@@ -43,6 +43,12 @@ struct DataSourcesView: View {
     // `@StateObject` construction time would either fail to compile or crash at runtime.
     @StateObject private var oura = OuraConnectModel()
     #endif
+    #if GARMIN_CLOUD_IMPORT
+    // Garmin personal API pull (compiled in ONLY with GARMIN_CLOUD_IMPORT): same call-time `repo`
+    // rule as `oura` above. The key is typed here, handed straight to the Keychain and never kept.
+    @StateObject private var garmin = GarminConnectModel()
+    @State private var garminKeyInput = ""
+    #endif
     // "Remove Apple Health imported data" (ah-delete #616): a destructive escape hatch that purges every
     // row stored under the "apple-health" source via DeviceRegistryStore.deleteAllData. Two-step (a
     // confirmation alert) since it can't be undone. Local to this screen; no live strap data is touched.
@@ -101,8 +107,11 @@ struct DataSourcesView: View {
                 #if OURA_CLOUD_IMPORT
                 ouraCloudCard.staggeredAppear(index: 7)
                 #endif
-                broadcastHrCard.staggeredAppear(index: 8)
-                liveCard.staggeredAppear(index: 9)
+                #if GARMIN_CLOUD_IMPORT
+                garminCloudCard.staggeredAppear(index: 8)
+                #endif
+                broadcastHrCard.staggeredAppear(index: 9)
+                liveCard.staggeredAppear(index: 10)
             }
         }
         .onAppear {
@@ -329,6 +338,38 @@ struct DataSourcesView: View {
         }
     }
     #endif // OURA_CLOUD_IMPORT
+
+    #if GARMIN_CLOUD_IMPORT
+    /// Garmin personal API pull: user-initiated and foreground only, an import in the same family as the
+    /// Oura card. Garmin values are reference only; they never feed Charge/Effort/Rest.
+    private var garminCloudCard: some View {
+        card(title: String(localized: "Garmin personal API"), icon: "applewatch", tint: StrandPalette.metricPurple,
+             subtitle: String(localized: "Pull your own Garmin data (sleep, HRV, heart rate, daily summaries, activities) with a personal API key from connect.garmin.com. Runs only when you tap it. The key stays in your Keychain. Garmin values are kept for reference and never become your NOOP scores.")) {
+            VStack(alignment: .leading, spacing: 8) {
+                if garmin.isConnected {
+                    HStack {
+                        Button { garmin.sync(repo: repo) } label: { Label("Sync again", systemImage: "arrow.clockwise") }
+                            .buttonStyle(NoopButtonStyle(.primary))
+                        Button(role: .destructive) { garmin.disconnect(repo: repo) } label: { Label("Forget Garmin key", systemImage: "xmark.circle") }
+                            .buttonStyle(NoopButtonStyle(.destructive))
+                    }.disabled(garmin.busy)
+                } else {
+                    SecureField("Garmin personal API key", text: $garminKeyInput)
+                        .textFieldStyle(.roundedBorder)
+                    Button {
+                        garmin.connectAndSync(key: garminKeyInput, repo: repo)
+                        garminKeyInput = ""
+                    } label: {
+                        Label(garmin.busy ? "Working…" : "Connect and pull Garmin data", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(NoopButtonStyle(.primary))
+                    .disabled(garmin.busy || garminKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                if let s = garmin.statusText { Text(s).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+    }
+    #endif // GARMIN_CLOUD_IMPORT
 
     private func presentImporter(_ target: ImportTarget) {
         importTarget = target
