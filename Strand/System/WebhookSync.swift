@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import Combine
 import AppKit
 import Security
 import WhoopStore
@@ -26,7 +27,8 @@ final class WebhookSync: ObservableObject {
         static let enabled = "webhook.enabled"
         static let endpoint = "webhook.endpoint"
         static let time = "webhook.timeMinutes"
-        static let lastSuccessDay = "webhook.lastSuccessDay"
+        static let enabledAtMs = "webhook.enabledAtMs"      // never back-fill a day from before enabling
+        static let lastSuccessDay = "webhook.lastSuccessDay" // DATA day of the last SCHEDULED delivery
         static let lastSuccessMs = "webhook.lastSuccessMs"
         static let lastError = "webhook.lastError"
     }
@@ -55,13 +57,15 @@ final class WebhookSync: ObservableObject {
 
     func setEnabled(_ on: Bool, repo: Repository) {
         defaults.set(on, forKey: K.enabled)
+        if on { defaults.set(Int(Date().timeIntervalSince1970 * 1000), forKey: K.enabledAtMs) }
         objectWillChange.send()
-        on ? activate(repo: repo) : cancel()
+        if on { activate(repo: repo) } else { cancelScheduled() }
     }
 
     func setEndpoint(_ text: String, repo: Repository) {
         defaults.set(text.trimmingCharacters(in: .whitespacesAndNewlines), forKey: K.endpoint)
         objectWillChange.send()
+        scheduledTask?.cancel()          // a pending/in-flight automatic push must not use the old target
         if isEnabled { activate(repo: repo) }
     }
 
@@ -81,19 +85,23 @@ final class WebhookSync: ObservableObject {
 
     private var timer: DispatchSourceTimer?
     private var wakeObserver: NSObjectProtocol?
+    /// The automatic (timer / catch-up) delivery in flight, so disabling or re-pointing the endpoint can
+    /// cancel it. A manual "Send now" is deliberately not tracked here: it was explicitly requested.
+    private var scheduledTask: Task<Void, Never>?
     private var retries = 0
     private static let retryDelay: TimeInterval = 15 * 60
+    private static let busyDelay: TimeInterval = 60
     private static let maxRetries = 4
 
     /// Call on app start (and after any setting change): arms the timer, observes wake-from-sleep, and
-    /// delivers today's push once if its time already passed. No-op while disabled or without a valid endpoint.
+    /// delivers an owed push once. No-op while disabled or without a valid endpoint.
     func activateIfEnabled(repo: Repository) {
         guard isEnabled else { return }
         activate(repo: repo)
     }
 
     private func activate(repo: Repository) {
-        guard isEnabled, endpoint != nil else { cancel(); return }
+        guard isEnabled, endpoint != nil else { cancelScheduled(); return }
         arm(after: WebhookPayload.secondsToNextOccurrence(timeMinutes), repo: repo)
         if wakeObserver == nil {
             wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -105,7 +113,8 @@ final class WebhookSync: ObservableObject {
         catchUpIfDue(repo: repo)
     }
 
-    private func cancel() {
+    private func cancelScheduled() {
+        scheduledTask?.cancel(); scheduledTask = nil
         timer?.cancel(); timer = nil
         if let o = wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(o); wakeObserver = nil }
         retries = 0
@@ -117,55 +126,87 @@ final class WebhookSync: ObservableObject {
         let t = DispatchSource.makeTimerSource(queue: .main)
         t.schedule(wallDeadline: .now() + seconds)
         t.setEventHandler { [weak self] in
-            Task { @MainActor in
-                guard let self, self.isEnabled else { return }
-                await self.deliver(repo: repo)
-            }
+            Task { @MainActor in self?.timerFired(repo: repo) }
         }
         t.resume()
         timer = t
     }
 
+    private func timerFired(repo: Repository) {
+        guard isEnabled else { return }
+        // Same gate as the catch-up, so a changed time can't push a day that already succeeded.
+        guard !isRunning else { arm(after: Self.busyDelay, repo: repo); return }
+        guard let occ = owedOccurrence() else {
+            arm(after: WebhookPayload.secondsToNextOccurrence(timeMinutes), repo: repo)
+            return
+        }
+        startScheduledDelivery(for: occ, repo: repo)
+    }
+
     private func catchUpIfDue(repo: Repository) {
-        guard isEnabled, endpoint != nil, !isRunning,
-              WebhookPayload.isDue(now: Date(), timeMinutes: timeMinutes, lastSuccessDay: lastSuccessDay)
-        else { return }
-        Task { await deliver(repo: repo) }
+        guard isEnabled, endpoint != nil, !isRunning, let occ = owedOccurrence() else { return }
+        startScheduledDelivery(for: occ, repo: repo)
+    }
+
+    private func owedOccurrence() -> Date? {
+        let ms = defaults.integer(forKey: K.enabledAtMs)
+        let notBefore = ms > 0 ? Calendar.current.startOfDay(for: Date(timeIntervalSince1970: Double(ms) / 1000)) : nil
+        return WebhookPayload.owedOccurrence(now: Date(), timeMinutes: timeMinutes,
+                                             lastSuccessDay: lastSuccessDay, notBefore: notBefore)
+    }
+
+    private func startScheduledDelivery(for occurrence: Date, repo: Repository) {
+        scheduledTask?.cancel()
+        scheduledTask = Task { await deliver(repo: repo, dayOf: occurrence) }
     }
 
     // MARK: - Delivery
 
-    /// "Send now" button: always sends, ignoring the daily dedup. Returns a one-line outcome.
+    /// "Send now" button: always sends today's data so far, ignoring the daily dedup, and never marks the
+    /// day as delivered (a mid-day partial must not suppress the evening push). Returns a one-line outcome.
     @discardableResult
     func sendNow(repo: Repository) async -> String {
-        await deliver(repo: repo, manual: true)
+        await deliver(repo: repo, dayOf: nil)
     }
 
+    /// `dayOf` is the scheduled occurrence being delivered (its calendar day is the data day), or nil for a
+    /// manual send of today.
     @discardableResult
-    private func deliver(repo: Repository, manual: Bool = false) async -> String {
-        guard !isRunning else { return "Already sending." }
-        guard let url = endpoint else { return record(error: "No valid endpoint.") }
+    private func deliver(repo: Repository, dayOf occurrence: Date?) async -> String {
+        let manual = occurrence == nil
+        guard !isRunning else {
+            if !manual { arm(after: Self.busyDelay, repo: repo) }   // keep the one-shot timer alive
+            return "Already sending."
+        }
         isRunning = true
         defer { isRunning = false }
+        let now = Date()
+        let dayStart = Calendar.current.startOfDay(for: occurrence ?? now)
         let outcome: String
         do {
-            let body = try await buildBody(repo: repo)
+            let body = try await buildBody(repo: repo, dayStart: dayStart, now: now)
+            // Revalidate AFTER the (suspending) collection: settings may have changed meanwhile.
+            try Task.checkCancellation()
+            if !manual && !isEnabled { throw CancellationError() }
+            guard let url = endpoint else { throw PushError.noEndpoint }
             try await post(body, to: url)
-            let now = Date()
-            defaults.set(WebhookPayload.dayKey(now), forKey: K.lastSuccessDay)
-            let ms = Int(now.timeIntervalSince1970 * 1000)
+            let done = Date()
+            if !manual { defaults.set(WebhookPayload.dayKey(dayStart), forKey: K.lastSuccessDay) }
+            let ms = Int(done.timeIntervalSince1970 * 1000)
             defaults.set(ms, forKey: K.lastSuccessMs)
             defaults.removeObject(forKey: K.lastError)
             lastSuccessMs = ms; lastError = nil; retries = 0
             outcome = "Sent."
+        } catch is CancellationError {
+            return "Cancelled."          // a settings change superseded this run; it owns the re-arm
+        } catch let e as URLError where e.code == .cancelled {
+            return "Cancelled."
         } catch {
             outcome = record(error: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         }
-        // Re-arm: a failed scheduled attempt retries soon (bounded), otherwise the next occurrence.
         // A manual "Send now" never touches the schedule.
         if isEnabled, !manual {
-            let failed = lastError != nil
-            if failed, retries < Self.maxRetries {
+            if lastError != nil, retries < Self.maxRetries {
                 retries += 1
                 arm(after: Self.retryDelay, repo: repo)
             } else {
@@ -183,13 +224,25 @@ final class WebhookSync: ObservableObject {
     }
 
     private enum PushError: LocalizedError {
-        case storeUnavailable, encode, badStatus(Int)
+        case storeUnavailable, encode, noEndpoint, badStatus(Int)
         var errorDescription: String? {
             switch self {
             case .storeUnavailable: return "Local database unavailable."
             case .encode: return "Could not build the payload."
+            case .noEndpoint: return "No valid endpoint."
             case .badStatus(let c): return "Receiver answered HTTP \(c)."
             }
+        }
+    }
+
+    /// Refuses every redirect, so a 307/308 can never forward the health-data POST (and the bearer token)
+    /// to a host that was not configured. The 3xx then surfaces as a non-2xx status.
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
         }
     }
 
@@ -202,7 +255,7 @@ final class WebhookSync: ObservableObject {
         if let token = WebhookKeyStore.load() {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let (_, resp) = try await URLSession.shared.data(for: req, delegate: NoRedirect())
         // The response body is deliberately ignored: export only, nothing is read back.
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw PushError.badStatus(http.statusCode)
@@ -211,34 +264,48 @@ final class WebhookSync: ObservableObject {
 
     // MARK: - Collecting the day
 
-    /// Everything each non-archived source holds for today and yesterday (daily rows, since a night's
-    /// sleep is filed under the day it ends), sleep sessions since yesterday noon, workouts since local
-    /// midnight, and the long-format metric series for the two days. Sources stay separate.
-    private func buildBody(repo: Repository) async throws -> Data {
+    /// Everything each source holds for the data day starting at `dayStart`: daily rows for that day and the
+    /// one before (a night's sleep is filed under the day it ends), sleep sessions since the previous noon,
+    /// workouts within the day, and the long-format metric series for the two days. Sources stay separate.
+    ///
+    /// Sources are the non-archived registry devices PLUS the computed ("-noop") namespaces the scoring
+    /// engine writes recovery, strain and sleep to, labelled `computed` so the receiver can tell NOOP's own
+    /// scores from a source's raw rows. Any read failure throws, so the delivery error/retry path reports
+    /// it instead of recording a day as sent with data missing.
+    private func buildBody(repo: Repository, dayStart: Date, now: Date) async throws -> Data {
         guard let store = await repo.storeHandle() else { throw PushError.storeUnavailable }
         let cal = Calendar.current
-        let now = Date()
-        let startOfToday = cal.startOfDay(for: now)
-        let yesterday = cal.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday
+        let nextDay = cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart
+        let until = min(now, nextDay)
+        let yesterday = cal.date(byAdding: .day, value: -1, to: dayStart) ?? dayStart
         let sleepFrom = cal.date(byAdding: .hour, value: 12, to: yesterday) ?? yesterday
-        let today = WebhookPayload.dayKey(now)
+        let today = WebhookPayload.dayKey(dayStart)
         let yday = WebhookPayload.dayKey(yesterday)
-        let nowTs = Int(now.timeIntervalSince1970)
+        let untilTs = Int(until.timeIntervalSince1970)
 
-        let devices = try DeviceRegistryStore(dbQueue: store.registryWriter).all()
+        struct Target { let id: String; let brand: String; let model: String; let kind: String }
+        let registry = try DeviceRegistryStore(dbQueue: store.registryWriter).all()
             .filter { $0.status != .archived }
+        var targets = registry.map { Target(id: $0.id, brand: $0.brand, model: $0.model, kind: $0.sourceKind.rawValue) }
+        for id in repo.computedReadIds where !targets.contains(where: { $0.id == id }) {
+            let base = registry.first { $0.id + "-noop" == id }
+            targets.append(Target(id: id, brand: base?.brand ?? "WHOOP",
+                                  model: (base?.model ?? "WHOOP") + " (NOOP computed)", kind: "computed"))
+        }
+
         var sources: [WebhookPayload.Source] = []
-        for d in devices {
-            let daily = (try? await store.dailyMetrics(deviceId: d.id, from: yday, to: today)) ?? []
-            let sleep = (try? await store.sleepSessions(deviceId: d.id, from: Int(sleepFrom.timeIntervalSince1970),
-                                                        to: nowTs, limit: 50)) ?? []
-            let workouts = (try? await store.workouts(deviceId: d.id, from: Int(startOfToday.timeIntervalSince1970),
-                                                      to: nowTs, limit: 100)) ?? []
+        for d in targets {
+            try Task.checkCancellation()
+            let daily = try await store.dailyMetrics(deviceId: d.id, from: yday, to: today)
+            let sleep = try await store.sleepSessions(deviceId: d.id, from: Int(sleepFrom.timeIntervalSince1970),
+                                                      to: untilTs, limit: 50)
+            let workouts = try await store.workouts(deviceId: d.id, from: Int(dayStart.timeIntervalSince1970),
+                                                    to: untilTs, limit: 100)
             var metrics: [MetricPoint] = []
-            for key in (try? await store.metricKeys(deviceId: d.id)) ?? [] {
-                metrics += (try? await store.metricSeries(deviceId: d.id, key: key, from: yday, to: today)) ?? []
+            for key in try await store.metricKeys(deviceId: d.id) {
+                metrics += try await store.metricSeries(deviceId: d.id, key: key, from: yday, to: today)
             }
-            sources.append(.init(id: d.id, brand: d.brand, model: d.model, kind: d.sourceKind.rawValue,
+            sources.append(.init(id: d.id, brand: d.brand, model: d.model, kind: d.kind,
                                  daily: daily, sleep: sleep, workouts: workouts, metrics: metrics))
         }
         guard let data = WebhookPayload.encode(day: today, generatedAt: now, sources: sources) else {

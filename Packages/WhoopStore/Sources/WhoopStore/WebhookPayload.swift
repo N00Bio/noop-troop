@@ -40,14 +40,31 @@ public enum WebhookPayload {
         }
     }
 
-    /// Hosts for which cleartext HTTP is acceptable (mirrors what ATS local networking lets through).
+    /// Hosts for which cleartext HTTP is acceptable: `localhost`, `*.local`, an unqualified name, or an IP
+    /// literal in a loopback / private / link-local range. A globally routable address (8.8.8.8,
+    /// 2001:4860:…) is NOT local and needs https.
     static func isLocalHost(_ host: String) -> Bool {
         let h = host.lowercased()
         if h == "localhost" || h.hasSuffix(".local") { return true }
-        if !h.contains(".") && !h.contains(":") { return true }          // unqualified name
-        if h.contains(":") { return true }                                // IPv6 literal
+        if h.contains(":") { return isLocalIPv6(h) }
         let parts = h.split(separator: ".", omittingEmptySubsequences: false)
-        return parts.count == 4 && parts.allSatisfy { UInt8($0) != nil }  // IPv4 literal
+        if parts.count == 4, parts.allSatisfy({ UInt8($0) != nil }) {
+            let o = parts.compactMap { UInt8($0) }
+            return o[0] == 10 || o[0] == 127
+                || (o[0] == 172 && (16...31).contains(o[1]))
+                || (o[0] == 192 && o[1] == 168)
+                || (o[0] == 169 && o[1] == 254)
+        }
+        // Not an IP literal: only an unqualified (dot-free) name counts as local.
+        return !h.contains(".") && !h.isEmpty
+    }
+
+    private static func isLocalIPv6(_ h: String) -> Bool {
+        if h == "::1" { return true }
+        guard let first = h.split(separator: ":", omittingEmptySubsequences: true).first,
+              let word = UInt16(first, radix: 16) else { return false }
+        return (word & 0xffc0) == 0xfe80      // fe80::/10 link-local
+            || (word & 0xfe00) == 0xfc00      // fc00::/7 unique-local
     }
 
     // MARK: - Schedule
@@ -72,14 +89,27 @@ public enum WebhookPayload {
         return max(1, target.timeIntervalSince(now))
     }
 
-    /// True when today's push is owed: the chosen time has passed and today wasn't already delivered.
-    /// Covers a launch after the scheduled minute (the app was closed or the Mac asleep).
-    public static func isDue(now: Date, timeMinutes: Int, lastSuccessDay: String?,
-                             calendar: Calendar = .current) -> Bool {
-        let c = calendar.dateComponents([.hour, .minute], from: now)
-        let nowMinutes = (c.hour ?? 0) * 60 + (c.minute ?? 0)
-        guard nowMinutes >= clampMinutes(timeMinutes) else { return false }
-        return lastSuccessDay != dayKey(now, calendar: calendar)
+    /// The scheduled occurrence whose push is still owed, or nil when nothing is. That is the MOST RECENT
+    /// occurrence of `timeMinutes` at or before `now` (today's if the time has passed, else yesterday's, so
+    /// a Mac that slept through 22:00 still delivers that evening's data the next morning), unless its
+    /// day was already delivered (`lastSuccessDay`) or it falls before `notBefore` (so enabling the feature
+    /// never back-fills a day from before it was switched on).
+    public static func owedOccurrence(now: Date, timeMinutes: Int, lastSuccessDay: String?,
+                                      notBefore: Date? = nil, calendar: Calendar = .current) -> Date? {
+        let m = clampMinutes(timeMinutes)
+        func occurrence(on day: Date) -> Date? {
+            var c = calendar.dateComponents([.year, .month, .day], from: day)
+            c.hour = m / 60; c.minute = m % 60; c.second = 0
+            return calendar.date(from: c)
+        }
+        guard var occ = occurrence(on: now) else { return nil }
+        if occ > now {
+            guard let y = calendar.date(byAdding: .day, value: -1, to: now),
+                  let yo = occurrence(on: y) else { return nil }
+            occ = yo
+        }
+        if let nb = notBefore, occ < nb { return nil }
+        return dayKey(occ, calendar: calendar) == lastSuccessDay ? nil : occ
     }
 
     // MARK: - Payload
@@ -153,7 +183,9 @@ public enum WebhookPayload {
     }
 
     static func sleepObject(_ s: CachedSleepSession) -> [String: Any] {
-        var d: [String: Any] = ["startTs": s.startTs, "endTs": s.endTs]
+        // effectiveStartTs, not startTs: the latter is the immutable detected key, the former carries the
+        // user's corrected onset, so the receiver derives the same duration the app shows.
+        var d: [String: Any] = ["startTs": s.effectiveStartTs, "endTs": s.endTs]
         put(&d, "efficiency", s.efficiency); put(&d, "restingHr", s.restingHr); put(&d, "avgHrv", s.avgHrv)
         return d
     }

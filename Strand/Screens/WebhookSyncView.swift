@@ -35,8 +35,9 @@ struct WebhookSyncView: View {
                     .font(StrandFont.headline).foregroundStyle(StrandPalette.textPrimary)
                 TextField("https://n8n.example.com/webhook/…", text: $endpoint)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit { sync.setEndpoint(endpoint, repo: repo) }
-                    .onChangeCompat(of: endpoint) { sync.setEndpoint($0, repo: repo) }
+                    .onSubmit { saveEndpoint() }
+                NoopButton("Save endpoint", systemImage: "checkmark", kind: .secondary) { saveEndpoint() }
+                    .disabled(!endpointDirty || endpointInvalid)
                 if endpointInvalid {
                     Text("Not accepted: use https://…, or http:// only for localhost / .local / a LAN IP, without user:password@.")
                         .font(StrandFont.caption).foregroundStyle(StrandPalette.statusWarning)
@@ -81,7 +82,7 @@ struct WebhookSyncView: View {
                     Spacer(minLength: 0)
                     Toggle("Send every evening", isOn: $enabled)
                         .labelsHidden().toggleStyle(.switch).tint(StrandPalette.accent)
-                        .disabled(sync.endpoint == nil)
+                        .disabled(sync.endpoint == nil || endpointDirty)
                         .onChangeCompat(of: enabled) { sync.setEnabled($0, repo: repo) }
                 }
                 DatePicker("Time", selection: timeBinding, displayedComponents: .hourAndMinute)
@@ -91,7 +92,7 @@ struct WebhookSyncView: View {
                            systemImage: "paperplane", kind: .primary, fullWidth: true) {
                     Task { sendStatus = await sync.sendNow(repo: repo) }
                 }
-                .disabled(sync.endpoint == nil || sync.isRunning)
+                .disabled(sync.endpoint == nil || endpointDirty || sync.isRunning)
                 if let s = sendStatus {
                     Text(s).font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
                 }
@@ -112,6 +113,18 @@ struct WebhookSyncView: View {
         } else {
             Text("Nothing sent yet.").font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
         }
+    }
+
+    /// The text field differs from the endpoint NOOP actually uses. Nothing is sent to a half-typed URL:
+    /// edits stay local until saved, and the switch / Send now stay off while they are pending.
+    private var endpointDirty: Bool {
+        endpoint.trimmingCharacters(in: .whitespacesAndNewlines) != sync.endpointText
+    }
+
+    private func saveEndpoint() {
+        guard !endpointInvalid else { return }
+        sync.setEndpoint(endpoint, repo: repo)
+        endpoint = sync.endpointText
     }
 
     private var endpointInvalid: Bool {

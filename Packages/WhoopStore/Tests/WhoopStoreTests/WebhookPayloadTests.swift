@@ -21,7 +21,19 @@ final class WebhookPayloadTests: XCTestCase {
         XCTAssertNotNil(WebhookPayload.validatedEndpoint("http://n8n.local:5678/webhook/x"))
         XCTAssertNotNil(WebhookPayload.validatedEndpoint("http://nas:5678/webhook/x"))
         XCTAssertNotNil(WebhookPayload.validatedEndpoint("http://192.168.1.20:5678/webhook/x"))
+        XCTAssertNotNil(WebhookPayload.validatedEndpoint("http://10.0.0.5/webhook/x"))
+        XCTAssertNotNil(WebhookPayload.validatedEndpoint("http://172.20.1.1/webhook/x"))
+        XCTAssertNotNil(WebhookPayload.validatedEndpoint("http://[::1]:5678/webhook/x"))
+        XCTAssertNotNil(WebhookPayload.validatedEndpoint("http://[fd12:3456::1]/webhook/x"))
+        XCTAssertNotNil(WebhookPayload.validatedEndpoint("http://[fe80::1]/webhook/x"))
         XCTAssertNil(WebhookPayload.validatedEndpoint("http://n8n.example.com/webhook/x"))
+    }
+
+    func testCleartextRejectedForPublicIPLiterals() {
+        XCTAssertNil(WebhookPayload.validatedEndpoint("http://8.8.8.8/x"))
+        XCTAssertNil(WebhookPayload.validatedEndpoint("http://172.32.0.1/x"))
+        XCTAssertNil(WebhookPayload.validatedEndpoint("http://[2001:4860:4860::8888]/x"))
+        XCTAssertNotNil(WebhookPayload.validatedEndpoint("https://8.8.8.8/x"))
     }
 
     func testRejectsGarbageSchemesAndCredentials() {
@@ -48,13 +60,25 @@ final class WebhookPayloadTests: XCTestCase {
         XCTAssertEqual(WebhookPayload.secondsToNextOccurrence(22 * 60, now: late, calendar: cal), 23 * 3600)
     }
 
-    func testIsDue() {
-        let at2130 = cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 21, minute: 30))!
-        let at2200 = cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 22, minute: 0))!
-        XCTAssertFalse(WebhookPayload.isDue(now: at2130, timeMinutes: 22 * 60, lastSuccessDay: nil, calendar: cal))
-        XCTAssertTrue(WebhookPayload.isDue(now: at2200, timeMinutes: 22 * 60, lastSuccessDay: nil, calendar: cal))
-        XCTAssertTrue(WebhookPayload.isDue(now: at2200, timeMinutes: 22 * 60, lastSuccessDay: "2026-12-11", calendar: cal))
-        XCTAssertFalse(WebhookPayload.isDue(now: at2200, timeMinutes: 22 * 60, lastSuccessDay: "2026-12-12", calendar: cal))
+    func testOwedOccurrence() {
+        func at(_ d: Int, _ h: Int, _ m: Int) -> Date {
+            cal.date(from: DateComponents(year: 2026, month: 12, day: d, hour: h, minute: m))!
+        }
+        let t = 22 * 60
+        // Before 22:00 with nothing delivered yesterday: yesterday's evening is the owed one.
+        XCTAssertEqual(WebhookPayload.owedOccurrence(now: at(12, 21, 30), timeMinutes: t, lastSuccessDay: nil, calendar: cal), at(11, 22, 0))
+        // At/after 22:00 today's is owed.
+        XCTAssertEqual(WebhookPayload.owedOccurrence(now: at(12, 22, 0), timeMinutes: t, lastSuccessDay: "2026-12-11", calendar: cal), at(12, 22, 0))
+        // Already delivered.
+        XCTAssertNil(WebhookPayload.owedOccurrence(now: at(12, 22, 5), timeMinutes: t, lastSuccessDay: "2026-12-12", calendar: cal))
+        // Closed at 22:00, reopened next morning: yesterday's push is still owed.
+        XCTAssertEqual(WebhookPayload.owedOccurrence(now: at(13, 8, 0), timeMinutes: t, lastSuccessDay: "2026-12-11", calendar: cal), at(12, 22, 0))
+        // Enabled this morning: no back-fill of the evening before.
+        XCTAssertNil(WebhookPayload.owedOccurrence(now: at(13, 8, 0), timeMinutes: t, lastSuccessDay: nil,
+                                                   notBefore: at(13, 0, 0), calendar: cal))
+        // Enabled today after the time has passed: today's is owed.
+        XCTAssertEqual(WebhookPayload.owedOccurrence(now: at(13, 23, 0), timeMinutes: t, lastSuccessDay: nil,
+                                                     notBefore: at(13, 0, 0), calendar: cal), at(13, 22, 0))
     }
 
     // MARK: payload
@@ -95,6 +119,16 @@ final class WebhookPayloadTests: XCTestCase {
         let m = try XCTUnwrap((g["metrics"] as? [String: [String: Double]])?["2026-12-12"])
         XCTAssertEqual(m["steps"], 9000)
         XCTAssertEqual(m["stress"], 31)
+    }
+
+    func testSleepUsesEffectiveStart() throws {
+        let sess = CachedSleepSession(startTs: 100, endTs: 900, efficiency: nil, restingHr: nil,
+                                      avgHrv: nil, stagesJSON: nil, startTsAdjusted: 300)
+        let src = WebhookPayload.Source(id: "a", brand: "B", model: "M", kind: "k",
+                                        daily: [], sleep: [sess], workouts: [], metrics: [])
+        let obj = try decode(WebhookPayload.encode(day: "d", generatedAt: Date(timeIntervalSince1970: 0), sources: [src]))
+        let s0 = try XCTUnwrap(((obj["sources"] as? [[String: Any]])?.first?["sleep"] as? [[String: Any]])?.first)
+        XCTAssertEqual(s0["startTs"] as? Int, 300)
     }
 
     func testEncodingIsDeterministic() {

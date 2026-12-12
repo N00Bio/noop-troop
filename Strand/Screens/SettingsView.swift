@@ -2238,6 +2238,7 @@ struct SettingsView: View {
                     .foregroundStyle(StrandPalette.accent)
                 }
                 .buttonStyle(LiquidPressStyle())
+                .accessibilityLabel("Open Backup and Sync to a folder")
 
                 #if os(macOS)
                 // Experimental, default-off: one JSON summary of the day to the user's own endpoint (n8n).
@@ -2259,7 +2260,6 @@ struct SettingsView: View {
                 }
                 .buttonStyle(LiquidPressStyle())
                 #endif
-                .accessibilityLabel("Open Backup and Sync to a folder")
             }
         }
     }
