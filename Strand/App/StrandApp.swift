@@ -61,6 +61,9 @@ struct StrandApp: App {
                 .environment(\.stressNudgeCenter, model.stressNudgeCenter)
                 .frame(minWidth: 1000, minHeight: 700)
                 .preferredColorScheme(AppearanceMode.resolve(appearanceRaw).colorScheme)
+                // Experimental daily webhook push: re-arms the evening timer / catches up a missed one.
+                // No-op unless the user turned it on with a valid endpoint.
+                .task { WebhookSync.shared.activateIfEnabled(repo: model.repo) }
                 // Keep date/number words on the same bundle language as every localized string. A pending
                 // Settings change intentionally becomes active only after the documented reopen.
                 .environment(\.locale, AppLanguage.activeLocale)

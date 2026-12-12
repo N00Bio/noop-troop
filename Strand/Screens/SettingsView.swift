@@ -2239,6 +2239,27 @@ struct SettingsView: View {
                 }
                 .buttonStyle(LiquidPressStyle())
                 .accessibilityLabel("Open Backup and Sync to a folder")
+
+                #if os(macOS)
+                // Experimental, default-off: one JSON summary of the day to the user's own endpoint (n8n).
+                NavigationLink {
+                    WebhookSyncView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "paperplane")
+                            .accessibilityHidden(true)
+                        Text("Daily webhook push (experimental)…")
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(StrandFont.caption)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .font(StrandFont.subhead)
+                    .foregroundStyle(StrandPalette.accent)
+                }
+                .buttonStyle(LiquidPressStyle())
+                #endif
             }
         }
     }
