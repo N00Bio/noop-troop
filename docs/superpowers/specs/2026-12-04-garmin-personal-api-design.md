@@ -1,7 +1,7 @@
 # Garmin Personal API (macOS, opt-in)
 
 - **Status:** Phase 1 implemented; Phase 2 (calibration against WHOOP) designed, not built.
-- **Scope:** macOS only. The Android twin is explicitly out of scope for this change (parity gap).
+- **Scope:** macOS and iOS. The Android twin is explicitly out of scope for this change (parity gap).
 
 ## Phase 1: read-only pull
 
@@ -22,6 +22,16 @@ Opt-in follows the Oura lane: `GARMIN_CLOUD_IMPORT` is set only by the untracked
 `Strand/Garmin/GarminSecrets.xcconfig` (copy of the `.example`, included from `OuraConfig.xcconfig`).
 Without it no Garmin code is compiled. The fork testing build creates that file in CI. The key is
 entered in the app and lives in the Keychain (`GarminKeyStore`), never logged or backed up.
+
+## iOS
+
+The `NOOPiOS` target compiles all of `Strand/`, so the lane, the Keychain store and the Data Sources card are
+shared; the key uses the app-private Keychain (no access group). iOS adds an opt-in, default-off
+"Refresh in the background" switch (`garmin.backgroundRefresh`): a `BGAppRefreshTask`
+(`<bundle id>.garminrefresh`, permitted in `project.yml`) that re-pulls the last 3 days (2 days of HR),
+earliest-begin 6 h, best effort. Rules live in `GarminBackgroundPolicy`; wiring in
+`StrandiOS/Garmin/GarminBackgroundScheduler.swift`. A rejected key is cleared and the task cancelled.
+Not compiled or run on hardware yet (no macOS in the authoring environment): needs an on-device check.
 
 ## Not mixing with WHOOP data
 

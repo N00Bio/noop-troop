@@ -48,6 +48,10 @@ struct DataSourcesView: View {
     // rule as `oura` above. The key is typed here, handed straight to the Keychain and never kept.
     @StateObject private var garmin = GarminConnectModel()
     @State private var garminKeyInput = ""
+    #if os(iOS)
+    // iOS only: opt-in background refresh (BGAppRefreshTask). Default off; see GarminBackgroundPolicy.
+    @AppStorage(GarminBackgroundPolicy.enabledKey) private var garminBackground = false
+    #endif
     #endif
     // "Remove Apple Health imported data" (ah-delete #616): a destructive escape hatch that purges every
     // row stored under the "apple-health" source via DeviceRegistryStore.deleteAllData. Two-step (a
@@ -353,6 +357,16 @@ struct DataSourcesView: View {
                         Button(role: .destructive) { garmin.disconnect(repo: repo) } label: { Label("Forget Garmin key", systemImage: "xmark.circle") }
                             .buttonStyle(NoopButtonStyle(.destructive))
                     }.disabled(garmin.busy)
+                    #if os(iOS)
+                    Toggle(isOn: $garminBackground) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Refresh in the background")
+                            Text("Lets iOS fetch the last few days now and then. iOS decides when; it may be rarely, or not at all.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .onChange(of: garminBackground) { _, _ in GarminBackgroundScheduler.updateSchedule() }
+                    #endif
                 } else {
                     SecureField("Garmin personal API key", text: $garminKeyInput)
                         .textFieldStyle(.roundedBorder)
