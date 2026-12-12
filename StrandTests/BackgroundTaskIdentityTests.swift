@@ -18,6 +18,7 @@ final class BackgroundTaskIdentityTests: XCTestCase {
         "com.noopapp.noop.coachbrief",
         "com.noopapp.noop.healthwriteback",
         "com.noopapp.noop.rescore",
+        "com.noopapp.noop.garminrefresh",
     ]
 
     func testAnUntouchedBuildReportsNothing() {

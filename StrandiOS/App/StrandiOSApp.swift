@@ -149,6 +149,15 @@ struct StrandiOSApp: App {
             await model?.checkStrapNotSeen()
         })
         StaleBatteryBackgroundScheduler.schedule()
+        #if GARMIN_CLOUD_IMPORT
+        // Opt-in Garmin personal API refresh: registered unconditionally (iOS requires registration before
+        // launch finishes) but armed only when the person enabled it on the Data Sources card and a key exists.
+        GarminBackgroundScheduler.register { [weak model] in
+            guard let model else { return false }
+            return await GarminBackgroundSync.run(repo: model.repo)
+        }
+        GarminBackgroundScheduler.updateSchedule()
+        #endif
         let bridge = HealthKitBridge(
             repo: model.repo,
             appleDeviceId: model.appleDeviceId,
