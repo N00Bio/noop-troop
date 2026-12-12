@@ -23,6 +23,15 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
   Compiled in only when `Strand/Garmin/GarminSecrets.xcconfig` exists. Garmin values are reference only.
 - macOS only for now; the Android twin is not part of this change.
 
+## Unreleased: Daily webhook push (macOS, default-off, experimental)
+
+- Settings → Backup → "Daily webhook push". At an evening time you choose (default 22:00) NOOP POSTs one
+  JSON summary of the day to an endpoint you own, e.g. an n8n Webhook node. WHOOP, Garmin and any other
+  source stay separate entries in one payload. Optional bearer token lives in the Keychain.
+- Export only, per docs/SCOPE.md (#1314): nothing is read back, nothing is sent while no valid endpoint is
+  set, and plain http is accepted only for local-network hosts. Sends once on next launch or wake if the
+  time passed while the Mac was asleep. The Android twin is not part of this change.
+
 ---
 
 ## 12.0.0: Today your way, heart rate any app can read, and Italian (all platforms)
