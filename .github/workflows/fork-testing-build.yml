@@ -186,7 +186,8 @@ jobs:
           codesign --force --deep --sign - "$APP"
           codesign -dvv "$APP" 2>&1 | grep -Ei 'identifier|signature|flags' || true
           ditto -c -k --keepParent "$APP" "NOOP-macos-v${VER}.zip"
-          gh release upload "${{ needs.meta.outputs.tag }}" "NOOP-macos-v${VER}.zip" --repo "$GITHUB_REPOSITORY" --clobber
+          shasum -a 256 "NOOP-macos-v${VER}.zip" > "NOOP-macos-v${VER}.zip.sha256"
+          gh release upload "${{ needs.meta.outputs.tag }}" "NOOP-macos-v${VER}.zip" "NOOP-macos-v${VER}.zip.sha256" --repo "$GITHUB_REPOSITORY" --clobber
 
   ios:
     needs: meta
