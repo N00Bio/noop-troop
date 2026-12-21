@@ -21,6 +21,9 @@ final class GarminConnectModel: ObservableObject {
         guard GarminKeyStore.save(key) else { statusText = "Paste your Garmin personal API key first."; return }
         isConnected = true
         sync(repo: repo, verifyFirst: true)
+        #if os(iOS)
+        GarminBackgroundScheduler.updateSchedule()
+        #endif
     }
 
     func sync(repo: Repository, verifyFirst: Bool = false) {
@@ -46,6 +49,9 @@ final class GarminConnectModel: ObservableObject {
                 statusText = line
             } catch let GarminError.keyRejected(code) {
                 GarminKeyStore.clear(); isConnected = false
+                #if os(iOS)
+                GarminBackgroundScheduler.cancel()
+                #endif
                 statusText = GarminError.keyRejected(code).errorDescription
             } catch { fail((error as? LocalizedError)?.errorDescription ?? error.localizedDescription) }
             setBusy(false)
@@ -56,6 +62,9 @@ final class GarminConnectModel: ObservableObject {
         busy = true
         Task {
             GarminKeyStore.clear()
+            #if os(iOS)
+            GarminBackgroundScheduler.cancel()
+            #endif
             if let store = await repo.storeHandle() {
                 do {
                     try await store.deleteAllData(deviceId: GarminSyncWriter.deviceId)
