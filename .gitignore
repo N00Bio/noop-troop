@@ -99,6 +99,9 @@ err.txt
 # Oura OAuth app credentials (BYO; never committed)
 Strand/Oura/OuraSecrets.xcconfig
 
+# Garmin personal API opt-in flag (BYO; never committed)
+Strand/Garmin/GarminSecrets.xcconfig
+
 # Personal bundle id prefix (BYO; never committed)
 Config/BundleIdSecrets.xcconfig
 

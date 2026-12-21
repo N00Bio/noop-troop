@@ -10,3 +10,6 @@
 // $(OURA_*) Info.plist keys resolve to empty strings. "Fully offline" is a property of the bytes
 // in the default binary, not a runtime check.
 #include? "OuraSecrets.xcconfig"
+// Garmin personal API lane, same opt-in shape: the untracked ../Garmin/GarminSecrets.xcconfig only
+// adds GARMIN_CLOUD_IMPORT to SWIFT_ACTIVE_COMPILATION_CONDITIONS. Absent file = no Garmin code compiled.
+#include? "../Garmin/GarminSecrets.xcconfig"

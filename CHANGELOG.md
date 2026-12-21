@@ -17,6 +17,14 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
 
 ---
 
+## Unreleased: Garmin personal API (macOS, opt-in, experimental)
+
+- Pull your own Garmin sleep, HRV, heart rate, daily summaries and activities with a personal API key.
+  Compiled in only when `Strand/Garmin/GarminSecrets.xcconfig` exists. Garmin values are reference only.
+- macOS only for now; the Android twin is not part of this change.
+
+---
+
 ## 12.0.0: Today your way, heart rate any app can read, and Italian (all platforms)
 
 A major release about choice and about honesty. Today can be drawn two different ways, a WHOOP 4.0 can

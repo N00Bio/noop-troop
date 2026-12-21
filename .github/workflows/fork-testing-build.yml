@@ -147,6 +147,8 @@ jobs:
       - uses: actions/checkout@v5
       - name: Install XcodeGen
         run: brew install xcodegen
+      - name: Enable Garmin personal API lane (flag only, no secret)
+        run: cp Strand/Garmin/GarminSecrets.example.xcconfig Strand/Garmin/GarminSecrets.xcconfig
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Build NOOP.app (macOS, unsigned, universal)
